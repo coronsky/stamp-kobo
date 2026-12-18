@@ -424,6 +424,7 @@ select, input[type=number] { border-color: var(--line-strong); }
       <button type="button" class="btn" id="goFx">↓ エフェクトへ</button>
       <button type="button" class="btn" id="goSt">↓ ステッカーへ</button>
       <button type="button" class="btn" id="goExport">↓ 書き出し・保存へ</button>
+      <button type="button" class="btn" id="prodOpen">量産モード</button>
     </div>
   </header>
 
@@ -869,6 +870,39 @@ select, input[type=number] { border-color: var(--line-strong); }
       <input type="range" id="chatCutFrame" min="1" max="12" step="1" value="1" disabled>
     </div>
     <div class="stage-bar"><button type="button" class="btn" id="chatCutWorst">いちばん切れているコマを見る</button></div>
+  </div>
+</div>
+<div class="win" id="prodWin" hidden role="dialog" aria-modal="true" aria-labelledby="prodTitle">
+  <div class="win-card wide">
+    <div class="win-head">
+      <h2 id="prodTitle">量産モード</h2>
+      <button type="button" class="btn" id="prodClose">閉じる</button>
+    </div>
+    <p class="note">文字が絵に入っているシートを、順番に切り出して、動きを名前で割り当てます。①台本 → ②シート → ③確認 → ④ZIP の順です。</p>
+    <p class="sub">① 台本(No / 言葉 / 動き を1行ずつ。表からそのまま貼れます)</p>
+    <textarea id="prodScript" rows="7" style="width:100%;box-sizing:border-box;font:inherit" placeholder="1&#9;ありがとう&#9;ぴょんぴょん&#10;2&#9;了解&#9;ノリノリ"></textarea>
+    <p class="note" id="prodMotionNote"></p>
+    <p class="sub">② シート画像(1枚に 列×行 のコマ。左→右、上→下の順に台本の番号へ入ります)</p>
+    <div class="pair">
+      <div><label for="prodCols">列</label><input type="number" id="prodCols" min="1" max="8" value="3"></div>
+      <div><label for="prodRows">行</label><input type="number" id="prodRows" min="1" max="8" value="2"></div>
+    </div>
+    <div class="stage-bar">
+      <button type="button" class="btn" id="prodPick">シート画像を選ぶ(複数可)</button>
+      <input type="file" id="prodFiles" accept="image/*" multiple hidden>
+    </div>
+    <p class="note" id="prodFileNote">シートはまだ選んでいません。</p>
+    <div class="stage-bar"><button type="button" class="btn primary" id="prodBuild">③ 切り出して並べる</button></div>
+    <p class="note" id="prodMsg" role="status" aria-live="polite"></p>
+    <div id="prodList" style="display:grid;gap:6px"></div>
+    <div class="stage-bar"><button type="button" class="btn primary" id="prodZip" disabled>④ ZIPを書き出す(APNG+メイン・タブ)</button></div>
+    <a class="btn" id="prodLink" hidden>ZIPを保存</a>
+    <p class="sub">型の保存(次回は台本の入れ替えだけで使えます)</p>
+    <div class="stage-bar">
+      <button type="button" class="btn" id="prodSave">型を保存</button>
+      <button type="button" class="btn" id="prodLoad">型を読み込む</button>
+      <input type="file" id="prodLoadFile" accept=".json,application/json" hidden>
+    </div>
   </div>
 </div>
 <div class="win" id="checkWin" hidden role="dialog" aria-modal="true" aria-labelledby="winTitle">
@@ -1738,6 +1772,14 @@ function findTextCells(bg, W, H, opt) {
     stretch: { label: 'びよーん', anchor: 'bottom', once: false, f: (t, k) => {
       const w = Math.sin(TAU * t);
       return { sx: 1 - 0.1 * k * w, sy: 1 + 0.18 * k * w };
+    } },
+    norinori: { label: 'ノリノリ', note: 'リズムに乗る', anchor: 'bottom', once: false, f: (t, k, W, H) => {
+      const h = Math.abs(Math.sin(TAU * t));
+      return { dy: -h * H * 0.05 * k, rot: Math.sin(TAU * t) * 0.14 * k, sx: 1 + (1 - h) * 0.03 * k, sy: 1 - (1 - h) * 0.03 * k };
+    } },
+    pekori: { label: 'ペコリ', note: 'おじぎ', anchor: 'bottom', once: false, f: (t, k, W, H) => {
+      const u = (t * 2) % 1, a = Math.sin(Math.PI * Math.min(1, u / 0.7));
+      return { rot: a * 0.2 * k, dy: a * H * 0.03 * k, sy: 1 - a * 0.07 * k };
     } },
     none: { label: 'とめる', anchor: 'center', once: false, f: () => ({}) }
   };
@@ -5460,6 +5502,186 @@ function findTextCells(bg, W, H, opt) {
   }
   buildFix('dog', $('fixDog'));
   buildFix('text', $('fixText'));
+
+  // ---- 量産モード: 台本(No/言葉/動き)+3×2などのシートを順に切り出して、動きを名前で割り当てる ----
+  const prod = { rows: [], files: [], built: [] };
+  const fold = (t) => String(t || '').normalize('NFKC').replace(/[\s　・、。,「」『』()（）\[\]]/g, '').replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60)).toLowerCase();
+  const PROD_ALIAS = { bounce: ['ぴょんぴょん', 'ジャンプ'], sway: ['ゆらゆら'], heartbeat: ['ドキドキ', 'どきどき'], pop: ['ポンと登場', 'ぽんと登場', 'ポン', 'ポンッ', '登場'], shake: ['ぶるぶる'], jelly: ['プルプル', 'ぷるぷる'], float: ['ふわふわ'], slidefar: ['スライドイン', 'スライド'], zoom: ['ズーム', 'ズーン'], norinori: ['ノリノリ'], pekori: ['ペコリ', 'おじぎ', 'お辞儀'], none: ['とめる', '止める', 'なし'] };
+  function prodMotionTable() {
+    const map = {};
+    Object.keys(MOTIONS).forEach((k) => { map[fold(MOTIONS[k].label)] = k; map[fold(k)] = k; });
+    Object.keys(PROD_ALIAS).forEach((k) => { if (MOTIONS[k]) PROD_ALIAS[k].forEach((a) => { map[fold(a)] = k; }); });
+    return map;
+  }
+  function prodParse(text) {
+    const tbl = prodMotionTable(), rows = [];
+    String(text || '').split(/\r?\n/).forEach((ln) => {
+      let l = ln.trim();
+      if (!l || /^\|?[\s:\-|]+\|?$/.test(l)) return;
+      let tk = l.replace(/^\||\|$/g, '').split(/\t|\||，|,|\s{2,}/).map((x) => x.trim()).filter(Boolean);
+      if (tk.length < 2) tk = l.split(/\s+/).filter(Boolean);
+      if (!tk.length) return;
+      let no = null;
+      if (/^\d+$/.test(tk[0]) && tk.length >= 2) no = parseInt(tk.shift(), 10);
+      else if (/^(no|№|番号)/i.test(tk[0])) return; // 見出し行
+      const word = tk[0] || '', mname = tk.slice(1).join('');
+      if (!no && /言葉|動き/.test(word) && /動き|アクション/.test(mname)) return;
+      const key = tbl[fold(mname)] || null;
+      rows.push({ no: no || rows.length + 1, word, mname, key });
+    });
+    return rows;
+  }
+  function prodSetStatus(t) { $('prodMsg').textContent = t; }
+  function prodRenderList() {
+    const box = $('prodList');
+    box.innerHTML = '';
+    const seen = {};
+    prod.built.forEach((b) => { if (b.row) seen[b.row.word] = (seen[b.row.word] || 0) + 1; });
+    prod.built.forEach((b, i) => {
+      const r = b.row, it = b.item, warn = [];
+      if (!r) warn.push('台本にない画像です');
+      if (r && !it) warn.push('画像がありません(切り出し不足)');
+      if (r && !r.key) warn.push('動き「' + r.mname + '」が分かりません。選び直してください');
+      if (r && seen[r.word] > 1) warn.push('同じ言葉が' + seen[r.word] + '個あります');
+      if (it && r && r.key && MOTIONS[r.key].once) warn.push('登場の動きは1コマ目が空になることがあります');
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 6px;border:1px solid var(--line);border-radius:8px;flex-wrap:wrap';
+      const th = document.createElement('div');
+      th.style.cssText = 'width:44px;height:44px;flex:none;display:flex;align-items:center;justify-content:center';
+      if (it) { const im = document.createElement('img'); im.alt = ''; im.src = it.thumb; im.style.cssText = 'max-width:44px;max-height:44px'; th.appendChild(im); }
+      row.appendChild(th);
+      const lb = document.createElement('div');
+      lb.style.cssText = 'flex:1;min-width:120px';
+      lb.innerHTML = '<b></b><small style="display:block;color:var(--muted,inherit)"></small>';
+      lb.firstChild.textContent = (r ? r.no : i + 1) + '. ' + (r ? r.word : '(台本なし)');
+      lb.lastChild.textContent = warn.join(' / ');
+      if (warn.length) lb.lastChild.style.color = '#b3261e';
+      row.appendChild(lb);
+      if (it) {
+        const sel = document.createElement('select');
+        sel.setAttribute('aria-label', (i + 1) + '番の動き'); sel.style.cssText = 'width:auto;flex:1 1 130px;min-width:0';
+        Object.keys(MOTIONS).forEach((k) => { if (MOTIONS[k].textOnly) return; const o = document.createElement('option'); o.value = k; o.textContent = MOTIONS[k].label; sel.appendChild(o); });
+        sel.value = (r && r.key) || keysOf(it.motion)[0] || 'none';
+        sel.addEventListener('change', () => { if (r) { r.key = sel.value; r.mname = MOTIONS[sel.value].label; } it.motion = sel.value === 'none' ? [] : [sel.value]; prodRenderList(); });
+        row.appendChild(sel);
+        const go = document.createElement('button');
+        go.type = 'button'; go.className = 'btn'; go.textContent = '見る'; go.style.width = 'auto';
+        go.addEventListener('click', () => { const ix = state.items.indexOf(it); if (ix >= 0) { $('prodWin').hidden = true; useItem(ix); } });
+        row.appendChild(go);
+      }
+      box.appendChild(row);
+    });
+  }
+  async function prodBuild() {
+    prod.rows = prodParse($('prodScript').value);
+    const cols = Math.max(1, Math.min(8, parseInt($('prodCols').value, 10) || 3)), rows = Math.max(1, Math.min(8, parseInt($('prodRows').value, 10) || 2));
+    const per = cols * rows;
+    if (!prod.rows.length) { prodSetStatus('台本が空です。No / 言葉 / 動き を貼ってください。'); return; }
+    if (!prod.files.length) { prodSetStatus('シート画像を選んでください。'); return; }
+    $('prodBuild').disabled = true; $('prodZip').disabled = true;
+    try {
+      const cells = [], notes = [];
+      const files = prod.files.slice().sort((a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true }));
+      for (let f = 0; f < files.length; f++) {
+        prodSetStatus('切り出し中… ' + (f + 1) + ' / ' + files.length);
+        const big = await loadImageCanvas(files[f], 2400);
+        const W = big.width, H = big.height;
+        const parts = autoSplit(big, 'dog', { mode: 'grid', cols, rows });
+        const slots = new Array(per).fill(null);
+        if (parts) {
+          parts.forEach((pc) => {
+            const gx = pc.geo.x + pc.width / pc.geo.sc / 2, gy = pc.geo.y + pc.height / pc.geo.sc / 2;
+            const c = Math.min(cols - 1, Math.floor(gx / (W / cols))), r = Math.min(rows - 1, Math.floor(gy / (H / rows)));
+            if (!slots[r * cols + c]) slots[r * cols + c] = pc;
+          });
+        } else notes.push((f + 1) + '枚目のシートは、絵を見つけられませんでした。背景が単色か確認してください。');
+        const miss = slots.map((x, i) => (x ? 0 : i + 1)).filter(Boolean);
+        const lastNeeded = Math.min(per, Math.max(0, prod.rows.length - f * per));
+        const missUsed = miss.filter((n) => n <= lastNeeded);
+        if (missUsed.length) notes.push((f + 1) + '枚目: ' + missUsed.join('・') + '番目のマスが空です(後ろの番号がずれないよう空けています)。');
+        slots.forEach((pc) => cells.push(pc));
+      }
+      const total = Math.max(prod.rows.length, 0);
+      if (cells.length < total) notes.push('シートが足りません(台本' + total + '個に対して' + cells.length + 'コマ分)。');
+      // 並べ直す
+      dropSamples('dog');
+      state.items = []; state.mainId = null; state.tabId = null; lastDeleted = null;
+      prod.built = [];
+      const from = ++sheetSeq;
+      const n = Math.min(MAX_ITEMS, Math.max(total, 0));
+      for (let i = 0; i < n; i++) {
+        const row = prod.rows[i], pc = cells[i] || null;
+        let item = null;
+        if (pc) {
+          item = newDog(pc, { from, geo: pc.geo, word: row.word });
+          item.motion = row.key && row.key !== 'none' ? [row.key] : (row.key ? [] : DEF.motion.slice());
+          item.tmotion = []; item.fx = [];
+          state.items.push(item);
+        }
+        prod.built.push({ row, item });
+      }
+      for (let i = n; i < cells.length; i++) if (cells[i]) notes.push((i + 1) + '番目のコマは台本にありません(使っていません)。');
+      if (state.items.length) { state.mainId = state.items[0].id; state.tabId = state.items[0].id; useItem(0); }
+      else showNone();
+      prodRenderList();
+      const bad = prod.built.filter((b) => !b.item || !b.row.key).length;
+      prodSetStatus(state.items.length + '個を並べました。' + (bad ? '要確認が' + bad + '個あります(赤い文字)。' : '') + ' ' + notes.join(' ') + ' メイン・タブ画像は1番を使います(あとで変えられます)。');
+      $('prodZip').disabled = !state.items.length;
+      try { localStorage.setItem('mc_prod', JSON.stringify({ script: $('prodScript').value, cols, rows })); } catch (e) { /* 保存できなくても続ける */ }
+    } catch (e) {
+      prodSetStatus('切り出しに失敗しました。画像を確認してもう一度お試しください。');
+    } finally {
+      $('prodBuild').disabled = false;
+    }
+  }
+  function prodSaveFile(name, text, mime) {
+    const blob = new Blob([text], { type: mime });
+    if (downloads) { downloads.save({ filename: name, data: blob }).catch(() => {}); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function prodInit() {
+    const names = Object.keys(PROD_ALIAS).filter((k) => MOTIONS[k]).map((k) => MOTIONS[k].label);
+    $('prodMotionNote').textContent = '使える動き: ' + names.join('・') + '(ほかにも、一覧にある動きの名前が使えます)';
+    try {
+      const sv = JSON.parse(localStorage.getItem('mc_prod') || 'null');
+      if (sv) { $('prodScript').value = sv.script || ''; $('prodCols').value = sv.cols || 3; $('prodRows').value = sv.rows || 2; }
+    } catch (e) { /* なし */ }
+    $('prodOpen').addEventListener('click', () => { $('prodWin').hidden = false; });
+    $('prodClose').addEventListener('click', () => { $('prodWin').hidden = true; });
+    $('prodPick').addEventListener('click', () => $('prodFiles').click());
+    $('prodFiles').addEventListener('change', () => {
+      prod.files = Array.from($('prodFiles').files || []).filter(isImage);
+      $('prodFileNote').textContent = prod.files.length ? prod.files.length + '枚: ' + prod.files.slice().sort((a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true })).map((f) => f.name).join(' → ') + '(この順に使います)' : 'シートはまだ選んでいません。';
+    });
+    $('prodBuild').addEventListener('click', prodBuild);
+    $('prodZip').addEventListener('click', async () => {
+      if (!state.items.length) return;
+      $('prodZip').disabled = true; prodSetStatus('ZIPを作成中…');
+      try { await runZip('sticker'); } finally { $('prodZip').disabled = false; }
+      prodSetStatus($('zipMsg').textContent);
+      const zl = $('zipLink'), pl = $('prodLink');
+      if (!zl.hidden && zl.href) { pl.href = zl.href; pl.download = zl.download; pl.hidden = false; } else pl.hidden = true;
+    });
+    $('prodSave').addEventListener('click', () => {
+      prodSaveFile('monchien-mass-template.json', JSON.stringify({ v: 1, cols: parseInt($('prodCols').value, 10) || 3, rows: parseInt($('prodRows').value, 10) || 2, script: $('prodScript').value }, null, 1), 'application/json');
+      prodSetStatus('型(台本と列×行)を保存しました。');
+    });
+    $('prodLoad').addEventListener('click', () => $('prodLoadFile').click());
+    $('prodLoadFile').addEventListener('change', async () => {
+      const f = ($('prodLoadFile').files || [])[0];
+      if (!f) return;
+      try {
+        const d = JSON.parse(await f.text());
+        $('prodScript').value = d.script || ''; $('prodCols').value = d.cols || 3; $('prodRows').value = d.rows || 2;
+        prodSetStatus('型を読み込みました。シートを選んで「切り出して並べる」を押してください。');
+      } catch (e) { prodSetStatus('型のファイルを読み込めませんでした。'); }
+      $('prodLoadFile').value = '';
+    });
+  }
+  prodInit();
 
   // ---- 起動 ----
   if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
